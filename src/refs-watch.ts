@@ -26,7 +26,7 @@
 // median push-to-visible from 3.6 s to 6.7 s, run fab3). A push costs two purge calls, the first and its repeat, against the Workers Cache
 // tag-purge limit of 5/min with a burst of 25; a refused purge is retried every tick.
 // Bound on how long a page can show an old head after any push (the mirror's, or one made straight to Artifacts):
-// WATCH_TICK_MS + one upstream ls-refs + purge propagation (≈ 3 s + 0.1-0.7 s + 0.1-0.4 s), against ~15 s before.
+// WATCH_TICK_MS + one upstream ls-refs + purge propagation (≈ 30 s + 0.1-0.7 s + 0.1-0.4 s; it was 3 s until 2026-12-07), against ~15 s for the short policy.
 // Failure modes, each closed: a tick later than WATCH_GAP_MS (alarm stalled, DO restarted, a deploy without the watcher)
 // purges every leased repo; a repo the watcher cannot read for FAIL_PURGE_MS is purged and no longer granted; a failed
 // purge is retried every tick; GitCache stores the short policy whenever the lease does not answer in LEASE_TIMEOUT_MS.
@@ -39,8 +39,12 @@ export const WATCHED_MAX_AGE_S = 300;
 export const WATCHED_SWR_S = 300;
 export const WATCHED_REFS_CACHE = `public, max-age=${WATCHED_MAX_AGE_S}, stale-while-revalidate=${WATCHED_SWR_S}`;
 
-/** The alarm's period: one ls-refs per leased repo per tick. */
-export const WATCH_TICK_MS = 3_000;
+/**
+ * The alarm's period: one ls-refs per leased repo per tick. Ivar approved this alarm only at 30 s or slower (2026-12-07);
+ * it was 3 s (28,800 alarms a day while leased). Never lower it below APPROVED_MIN_TICK_MS.
+ */
+export const APPROVED_MIN_TICK_MS = 30_000;
+export const WATCH_TICK_MS = 30_000;
 /** One poll's own deadline. */
 export const POLL_TIMEOUT_MS = 5_000;
 /** A repo polled less recently than this is not granted the long policy. */
