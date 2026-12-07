@@ -116,7 +116,9 @@ const plyWorker = {
 			PACK_CACHE: bindings.text("on"),
 			// "watched": public-namespace ls-refs answers are cached for minutes and purged by RefsWatch when a ref moves
 			// (src/refs-watch.ts). Anything else keeps every refs answer at max-age 5 + stale-while-revalidate 10.
-			REFS_POLICY: bindings.text("watched"),
+			// "short" since #158 (2026-12-07): "watched" runs RefsWatch's 3 s alarm for 21 min after any public read, and the
+			// object then stayed open ~1 object-hour per hour. Do not set "watched" again without Ivar's approval of that alarm.
+			REFS_POLICY: bindings.text("short"),
 			MIRROR_SYNC: bindings.text("on"),
 			// /view rate limits. One SQLite Durable Object class, defined by this Worker.
 			VIEWER_RATE: bindings.durableObject({ worker: WORKER_NAME, exportName: VIEWER_RATE_CLASS }),

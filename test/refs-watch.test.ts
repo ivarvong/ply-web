@@ -3,9 +3,10 @@
 // side (key kind, policy, tag, lease timeout, seen report, the purge RPC).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   FAIL_PURGE_MS, HEALTHY_MS, LEASE_MS, LEASE_TIMEOUT_MS, SECOND_PURGE_MS, WATCHED_REFS_CACHE, WATCH_GAP_MS, WATCH_TICK_MS,
-  applyTick, emptyState, leaseRepo, needsAlarm, parseLsRefsAnswer, pollList, purgeFailed, refMapOf, refsTag, sawRefs,
+  applyTick, cronWatchStub, emptyState, leaseRepo, needsAlarm, parseLsRefsAnswer, pollList, purgeFailed, refMapOf, refsTag, sawRefs, watchedRefsOn,
   type PollResult, type RefMap,
 } from '../src/refs-watch.ts';
 import {
@@ -149,6 +150,25 @@ test('parseLsRefsAnswer and refMapOf agree on the same listing', () => {
   assert.deepEqual(parseLsRefsAnswer(enc('zzzz')), []);
   assert.deepEqual(parseLsRefsAnswer(enc('0000')), []);
   assert.equal(refsTag('ply'), `ply-refs-${PUBLIC_NAMESPACE}-ply`);
+});
+
+test('#158 the deployed config reaches no Durable Object: the cron gets no RefsWatch stub and a public ls-refs is not watched', () => {
+  const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8');
+  const found = /REFS_POLICY: bindings\.text\("(\w+)"\)/.exec(config);
+  assert.ok(found, 'REFS_POLICY binding in cloudflare.config.ts');
+  assert.equal(found[1], 'short');
+  const env = { REFS_POLICY: found[1] };
+  let gets = 0;
+  const ctx = { exports: { RefsWatch: { idFromName: (name: string) => name, get: () => { gets += 1; return { ensure: async () => null, poke: async () => {} }; } } } };
+  assert.equal(watchedRefsOn(env), false);
+  assert.equal(cronWatchStub(env, ctx), null);
+  assert.equal(gets, 0, 'the cron must not touch RefsWatch');
+  assert.equal(routedKind('refs', 'POST', `${PUB}/git-upload-pack`, { watchedRefs: watchedRefsOn(env) }), 'refs');
+  // The switch alone decides: with "watched" the cron does reach the object (the pre-#158 behaviour).
+  assert.notEqual(cronWatchStub({ REFS_POLICY: 'watched' }, ctx), null);
+  assert.equal(gets, 1);
+  assert.equal(cronWatchStub({}, ctx), null);
+  assert.equal(cronWatchStub({ REFS_POLICY: 'watched' }, {}), null);
 });
 
 test('routedKind: only a public-namespace ls-refs becomes wrefs, and only with the watched policy on', () => {

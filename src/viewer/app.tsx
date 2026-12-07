@@ -22,6 +22,7 @@ import { loadRepo } from './session.ts'
 import { buildTrace, traceHeader } from './traceview.ts'
 import { LAYOUT } from './layout.ts'
 import { PUBLIC_NAMESPACE, listPublicRepos, publicRepoExistsMemo, publicRepoShortName, tokenSourceFor, withPublicReadCredential } from '../public.ts'
+import { watchedRefsOn } from '../refs-watch.ts'
 
 function callOf(req: Request): ViewerCall {
   const call = viewerCalls.get(req)
@@ -190,7 +191,7 @@ async function serveRepo(req: Request, env: ViewerEnv, call: ViewerCall, route: 
     }
   }
   const rays = createRayLog()
-  const fetchImpl: FetchLike = createViewerFetch(observeUpstream(createLoopbackFetch(direct, loopback, { watchedRefs: env.REFS_POLICY === 'watched' }), rays), route.loc.url, route.loc.allowedHosts, budget, pageSignal)
+  const fetchImpl: FetchLike = createViewerFetch(observeUpstream(createLoopbackFetch(direct, loopback, { watchedRefs: watchedRefsOn(env) }), rays), route.loc.url, route.loc.allowedHosts, budget, pageSignal)
   let stamped = false
   const traced = () => {
     const report = rays.report()
