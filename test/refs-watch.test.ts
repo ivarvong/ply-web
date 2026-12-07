@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  FAIL_PURGE_MS, HEALTHY_MS, LEASE_MS, LEASE_TIMEOUT_MS, SECOND_PURGE_MS, WATCHED_REFS_CACHE, WATCH_GAP_MS, WATCH_TICK_MS,
+  APPROVED_MIN_TICK_MS, FAIL_PURGE_MS, HEALTHY_MS, LEASE_MS, LEASE_TIMEOUT_MS, SECOND_PURGE_MS, WATCHED_REFS_CACHE, WATCH_GAP_MS, WATCH_TICK_MS,
   applyTick, cronWatchStub, emptyState, leaseRepo, needsAlarm, parseLsRefsAnswer, pollList, purgeFailed, refMapOf, refsTag, sawRefs, watchedRefsOn,
   type PollResult, type RefMap,
 } from '../src/refs-watch.ts';
@@ -49,6 +49,9 @@ test('tick: a first baseline and every change purge, and each purge repeats SECO
   assert.deepEqual(r.purge, ['ply'], 'an answer from an earlier lease may still be cached');
   t += WATCH_TICK_MS;
   r = applyTick(s, { ply: ok(main(A)) }, t);
+  assert.deepEqual(r.again, ['ply'], 'a 30 s tick is past SECOND_PURGE_MS: this tick runs the repeat');
+  t += WATCH_TICK_MS;
+  r = applyTick(s, { ply: ok(main(A)) }, t);
   assert.deepEqual(r.purge, []);
   t += WATCH_TICK_MS;
   r = applyTick(s, { ply: ok(main(B)) }, t);
@@ -56,7 +59,7 @@ test('tick: a first baseline and every change purge, and each purge repeats SECO
   assert.deepEqual(r.changed, [{ repo: 'ply', from: A.slice(0, 12), to: B.slice(0, 12) }]);
   const due = s.again['ply'] as number;
   assert.equal(due, t + SECOND_PURGE_MS);
-  r = applyTick(s, { ply: ok(main(B)) }, t + WATCH_TICK_MS);
+  r = applyTick(s, { ply: ok(main(B)) }, due - 1);
   assert.deepEqual(r.purge, [], 'not due yet');
   r = applyTick(s, { ply: ok(main(B)) }, due);
   assert.deepEqual(r.purge, ['ply']);
@@ -76,17 +79,26 @@ test('tick: a gap purges every leased repo; a failing repo is purged once after 
   leaseRepo(s, 'curl', t);
   applyTick(s, { ply: ok(main(A)), curl: ok(main(B)) }, t);
   t += WATCH_TICK_MS;
+  // A tick (30 s) is longer than SECOND_PURGE_MS: the next tick runs the baseline's repeat purge, and only that.
+  const rep = applyTick(s, { ply: ok(main(A)), curl: ok(main(B)) }, t);
+  assert.deepEqual(rep.purge, ['curl', 'ply']);
+  assert.deepEqual(rep.again.sort(), ['curl', 'ply']);
+  t += WATCH_TICK_MS;
   assert.deepEqual(applyTick(s, { ply: ok(main(A)), curl: ok(main(B)) }, t).purge, []);
   t += WATCH_GAP_MS + 1;
   const g = applyTick(s, { ply: ok(main(A)), curl: ok(main(B)) }, t);
   assert.equal(g.gap, true);
   assert.deepEqual(g.purge, ['curl', 'ply'], 'a push inside the gap (even one reverted) is not missed');
+  t += WATCH_TICK_MS;
+  assert.deepEqual(applyTick(s, { ply: ok(main(A)), curl: ok(main(B)) }, t).again.sort(), ['curl', 'ply'], 'the gap purge repeats');
   // failing
   t += WATCH_TICK_MS;
   assert.deepEqual(applyTick(s, { ply: { ok: false, error: 'x' }, curl: ok(main(B)) }, t).purge, []);
   const failStart = t;
   t = failStart + FAIL_PURGE_MS;
   assert.deepEqual(applyTick(s, { ply: { ok: false, error: 'x' }, curl: ok(main(B)) }, t).purge.includes('ply'), true);
+  t += WATCH_TICK_MS;
+  assert.deepEqual(applyTick(s, { ply: { ok: false, error: 'x' }, curl: ok(main(B)) }, t).again, ['ply'], 'only its repeat');
   t += WATCH_TICK_MS;
   assert.deepEqual(applyTick(s, { ply: { ok: false, error: 'x' }, curl: ok(main(B)) }, t).purge.includes('ply'), false, 'once per failure');
   // recovered: a different head than before the failure is a change
@@ -169,6 +181,13 @@ test('#158 the deployed config reaches no Durable Object: the cron gets no RefsW
   assert.equal(gets, 1);
   assert.equal(cronWatchStub({}, ctx), null);
   assert.equal(cronWatchStub({ REFS_POLICY: 'watched' }, {}), null);
+});
+
+test('the RefsWatch alarm ticks no faster than Ivar approved (30 s, 2026-12-07)', () => {
+  assert.equal(APPROVED_MIN_TICK_MS, 30_000);
+  assert.ok(WATCH_TICK_MS >= 30_000, `WATCH_TICK_MS ${WATCH_TICK_MS}`);
+  // At most two alarms a minute while a lease is held: 2,880 a day, against 28,800 at 3 s.
+  assert.ok(86_400_000 / WATCH_TICK_MS <= 2_880);
 });
 
 test('routedKind: only a public-namespace ls-refs becomes wrefs, and only with the watched policy on', () => {
