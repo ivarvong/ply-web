@@ -26,7 +26,7 @@ import { checkRemote, createGuardedFetch, redirectOptions } from './remote.ts';
 import { applySecurityHeaders } from './security-headers.ts';
 import { quirksFor } from './quirks.ts';
 import { createLoopbackFetch } from './gitcache.ts';
-import { WATCH_NAME } from './refs-watch.ts';
+import { cronWatchStub, watchedRefsOn } from './refs-watch.ts';
 import { syncAll } from './mirror.ts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { asPinned, isInternal, pinnedViewKey, requestForKey, viaPinned } from './pinned.ts';
@@ -571,19 +571,14 @@ function classifyViewLoc(env, url) {
   }
 }
 const isPublicViewLoc = env => url => classifyViewLoc(env, url).kind === 'public';
-/** The one RefsWatch object through ctx.exports (no env binding: see the RateCounter note in cloudflare.config.ts). */
-const refsWatchStub = ctx => {
-  const ns = unwrapOr(dig(ctx, ['exports', 'RefsWatch']), null);
-  if (ns === null || typeof ns.idFromName !== 'function') return null;
-  return ns.get(ns.idFromName(WATCH_NAME));
-};
 const pinnedBinding = (env, ctx) => (env.PACK_CACHE === 'off' ? null : unwrapOr(dig(ctx, ['exports', 'Pinned']), null));
 
 const worker = {
   // Cron (cloudflare.config.ts): keep the public-v0 mirrors on their GitHub branch (src/mirror.ts). One log line per mirror.
   async scheduled(controller, env, ctx) {
-    // RefsWatch (src/refs-watch-entry.ts): restart its alarm if it stopped; after a mirror push, poll at once.
-    const watch = refsWatchStub(ctx);
+    // RefsWatch (src/refs-watch-entry.ts), only while REFS_POLICY is "watched": restart its alarm if it stopped; after a
+    // mirror push, poll at once. Off (#158), the cron never calls the object, so it can sleep.
+    const watch = cronWatchStub(env, ctx);
     const ensured = watch === null ? Promise.resolve(null) : watch.ensure().catch(e => ({ error: String((e && e.message) || e).slice(0, 120) }));
     let pushed = [];
     if (env.MIRROR_SYNC === 'on' && env.PUBLIC_REPOS) {
@@ -776,7 +771,7 @@ const worker = {
           rays = createRayLog();
           // Inside the guard, so each exchange (a 3xx included) is one entry. The guard never follows a 3xx: ply follows the
           // first GET info/refs (git's http.followRedirects=initial), vetted by allowUrl; a 3xx on a POST is an error.
-          const fetchImpl = createGuardedFetch(observeUpstream(createLoopbackFetch(direct, loopback, { watchedRefs: env.REFS_POLICY === 'watched' }), rays), remoteUrl, allow);
+          const fetchImpl = createGuardedFetch(observeUpstream(createLoopbackFetch(direct, loopback, { watchedRefs: watchedRefsOn(env) }), rays), remoteUrl, allow);
           const opts = { ...(credential.tag === 'some' ? { auth: credential.value } : {}), tracer, limits: LIMITS, quirks: quirksFor(remoteUrl.origin), fetchImpl, ...redirectOptions(remoteUrl, allow) };
           // ply's operation() (readFile, listTree, the writes) builds its transport from auth/fetchImpl/limits only, so it
           // would not follow a redirect. It is handed this one, built with the redirect options; the request's operations

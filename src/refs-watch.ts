@@ -32,7 +32,7 @@
 // purge is retried every tick; GitCache stores the short policy whenever the lease does not answer in LEASE_TIMEOUT_MS.
 // What is left: the watcher and its cron both stopped for longer than a tick while an answer granted before is still
 // cached. That answer can then be served for at most WATCHED_MAX_AGE_S + WATCHED_SWR_S (×2 across tiers).
-import { captureGroup, recordGet } from './absent.ts';
+import { captureGroup, dig, recordGet } from './absent.ts';
 import { PUBLIC_NAMESPACE, isPublicRepoName } from './public.ts';
 
 export const WATCHED_MAX_AGE_S = 300;
@@ -60,6 +60,30 @@ export const LEASE_MS = 2 * (WATCHED_MAX_AGE_S + WATCHED_SWR_S) * 1000 + 60_000;
 export const MAX_PURGE_TAGS = 100;
 /** The one RefsWatch object. */
 export const WATCH_NAME = `refs-${PUBLIC_NAMESPACE}`;
+
+/**
+ * The watched policy is on only when REFS_POLICY is exactly "watched". Off (the deployed value since #158), nothing in ply
+ * reaches RefsWatch: GitCache stores every public ls-refs under the short policy and asks for no lease, and the cron
+ * neither ensures nor pokes the object, so it stays asleep. Turning it back on means a 3 s alarm, which needs Ivar's
+ * approval ("all DO must sleep. all alarms must be approved by me. and crons.", 2026-12-07).
+ */
+export function watchedRefsOn(env: unknown): boolean {
+  const policy = dig(env, ['REFS_POLICY']);
+  return policy.tag === 'some' && policy.value === 'watched';
+}
+
+/** What the cron calls on RefsWatch (src/refs-watch-entry.ts). */
+export type WatchControl = { ensure(): Promise<unknown>; poke(repos: string[]): Promise<void> };
+
+/** The cron's RefsWatch stub through ctx.exports, or null: always null while the watched policy is off (#158). */
+export function cronWatchStub(env: unknown, ctx: unknown): WatchControl | null {
+  if (!watchedRefsOn(env)) return null;
+  const ns = dig(ctx, ['exports', 'RefsWatch']);
+  if (ns.tag === 'none' || !ns.value) return null;
+  const space = ns.value as { idFromName: unknown; get(id: unknown): WatchControl };
+  if (typeof space.idFromName !== 'function') return null;
+  return space.get((space.idFromName as (name: string) => unknown)(WATCH_NAME));
+}
 
 /** The Cache-Tag on every watched refs answer of `repo`; RefsWatch purges it. Tags compare case-insensitively. */
 export function refsTag(repo: string): string {
